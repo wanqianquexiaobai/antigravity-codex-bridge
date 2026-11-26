@@ -64,7 +64,8 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             health = await client.call_tool('codex_health',{})
             self.assertTrue(health.structured_content['authenticated'])
             submitted = await client.call_tool('codex_submit',{
-                'task':'Read the fixture','working_directory':str(self.project),'request_id':'reconnect'})
+                'task':'Read the fixture','working_directory':str(self.project),'request_id':'reconnect',
+                'reasoning_effort':'high'})
             self.assertFalse(submitted.is_error)
             job = submitted.structured_content
         # Closing the MCP connection must not terminate the delegated job.
@@ -73,6 +74,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             result = await client.call_tool('codex_result',{'job_id':job['job_id']})
             self.assertEqual(result.structured_content['state'],'succeeded')
             self.assertEqual(json.loads(result.structured_content['output'])['cwd'],str(self.project))
+            self.assertEqual(json.loads(result.structured_content['output'])['effort'],'high')
             continued = await client.call_tool('codex_continue',{
                 'job_id':job['job_id'],'feedback':'Refine the result','request_id':'continuation'})
             self.assertFalse(continued.is_error)
@@ -81,11 +83,21 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         output=json.loads(self.bridge.result(next_job['job_id'])['output'])
         self.assertTrue(output['continued'])
         self.assertEqual(output['session'],'session-fixture-123')
+        self.assertEqual(output['effort'],'high')
+        async with Client(self.params) as client:
+            override = await client.call_tool('codex_continue', {
+                'job_id':next_job['job_id'], 'feedback':'Short follow-up', 'request_id':'override',
+                'reasoning_effort':'low'})
+        await self.finish(override.structured_content)
+        result = self.bridge.result(override.structured_content['job_id'])
+        self.assertEqual(json.loads(result['output'])['effort'],'low')
 
     async def test_idempotency_and_concurrent_job_guard(self):
         args=('WAIT_FOR_CANCEL',str(self.project),'read-only','same-request')
         job=self.bridge.submit(*args)
         self.assertEqual(self.bridge.submit(*args)['job_id'],job['job_id'])
+        with self.assertRaisesRegex(ValueError,'different arguments'):
+            self.bridge.submit(*args,reasoning_effort='high')
         with self.assertRaisesRegex(ValueError,'different arguments'):
             self.bridge.submit('changed',str(self.project),'read-only','same-request')
         with self.assertRaisesRegex(ValueError,'already active'):
@@ -148,10 +160,20 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
     async def test_models_quota_and_actual_model(self):
         health=await self.bridge.health(True)
         self.assertEqual(health['default_model'],'fixture-model')
+        self.assertEqual(health['models'][0]['default_reasoning_effort'],'low')
+        self.assertEqual(health['models'][0]['supported_reasoning_efforts'],['low','high'])
         self.assertEqual(health['quota']['limits'][0]['windows'][0]['remaining_percent'],75)
         job=self.bridge.submit('metadata',str(self.project),'read-only','metadata',model='chosen-model')
         result=await self.finish(job)
         self.assertEqual(result['actual_model'],'chosen-model')
+        self.assertEqual(json.loads(self.bridge.result(job['job_id'])['output'])['effort'], 'omitted')
+
+    async def test_unsupported_effort_fails_before_turn(self):
+        job = self.bridge.submit('check',str(self.project),'read-only','unsupported',reasoning_effort='ultra')
+        result = await self.finish(job)
+        self.assertEqual(result['error_kind'],'invalid_reasoning_effort')
+        self.assertIn('low, high',result['error'])
+        self.assertIsNone(result['turn_id'])
 
     async def test_live_question_reply_and_duplicate_answer(self):
         job=self.bridge.submit('ASK_ME',str(self.project),'read-only','question')
@@ -184,10 +206,11 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('Use blue',self.bridge.result(job['job_id'])['output'])
 
     async def test_transient_retry_resumes_and_has_a_cap(self):
-        job=self.bridge.submit('TRANSIENT',str(self.project),'workspace-write','retry')
+        job=self.bridge.submit('TRANSIENT',str(self.project),'workspace-write','retry',reasoning_effort='high')
         result=await self.until(job['job_id'],{'succeeded'},16)
         self.assertEqual(result['attempts'],2)
         self.assertTrue(json.loads(self.bridge.result(job['job_id'])['output'])['continued'])
+        self.assertEqual(json.loads(self.bridge.result(job['job_id'])['output'])['effort'],'high')
         job=self.bridge.submit('ALWAYS_TRANSIENT',str(self.project),'read-only','retry-cap',max_retries=1)
         result=await self.until(job['job_id'],{'failed'},16)
         self.assertEqual(result['attempts'],2)
@@ -227,12 +250,15 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         job=self.bridge.submit('legacy report',str(self.project),'read-only','legacy')
         await self.finish(job)
         for worker in self.bridge._workers:worker.wait(timeout=3)
-        added=['actual_model','attempts','max_retries','lease','turn_id','worker_started','retry_at','error_kind']
+        added=['actual_model','attempts','max_retries','lease','turn_id','worker_started','retry_at','error_kind','reasoning_effort']
         with self.bridge.db() as db:
             for col in added:db.execute('ALTER TABLE jobs DROP COLUMN '+col)
         reopened=module.Bridge(self.config)
         self.assertEqual(reopened.get(job['job_id'])['session_id'],'session-fixture-123')
         self.assertEqual(reopened.get(job['job_id'])['state'],'succeeded')
+        self.assertIsNone(reopened.get(job['job_id'])['reasoning_effort'])
+        same = reopened.submit('legacy report',str(self.project),'read-only','legacy')
+        self.assertEqual(same['job_id'],job['job_id'])
         with self.bridge.db() as db:
             columns={row['name'] for row in db.execute('PRAGMA table_info(jobs)')}
         self.assertTrue({'actual_model','attempts','max_retries','lease'}<=columns)

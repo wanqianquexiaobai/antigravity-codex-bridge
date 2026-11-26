@@ -13,11 +13,13 @@ if [[ "${1:-}" == '--help' || "${1:-}" == '-h' ]]; then
   cat <<'HELP'
 Usage: bash install.sh [--wsl-only | --windows-home /mnt/c/Users/NAME]
                        [--workspace-root /path/to/projects] [--replace-existing]
+                       [--codex-bin /absolute/path/to/codex]
 
 Installs a separate Codex execution environment and merges Antigravity config.
 Run as your regular WSL user, not with sudo. Existing Codex logins are not copied.
 
 Options are passed to scripts/configure.py; --workspace-root can be repeated.
+--codex-bin shares an existing WSL CLI while keeping separate credentials and settings.
 --replace-existing permits replacing an existing, different codex-worker entry.
 Without --wsl-only, the Windows user profile is detected automatically.
 
@@ -31,7 +33,7 @@ BRIDGE_CONFIG_ARGS=("$@")
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --wsl-only|--replace-existing) shift ;;
-    --windows-home|--workspace-root|--wsl-config-dir)
+    --windows-home|--workspace-root|--wsl-config-dir|--codex-bin)
       [[ $# -ge 2 && -n "$2" && "$2" != --* ]] || {
         echo "Missing value for $1" >&2; exit 1;
       }
@@ -107,17 +109,19 @@ if [[ ! -x "$BRIDGE_INSTALL_DIR/venv/bin/python" ]]; then
 fi
 "$BRIDGE_UV" pip sync --no-config --python "$BRIDGE_INSTALL_DIR/venv/bin/python" "$BRIDGE_SOURCE_DIR/requirements.lock.txt"
 
-"$BRIDGE_INSTALL_DIR/venv/bin/python" "$BRIDGE_SOURCE_DIR/scripts/configure.py" \
-  --install-dir "$BRIDGE_INSTALL_DIR" --check "$@"
+BRIDGE_CLI_MODE="$("$BRIDGE_INSTALL_DIR/venv/bin/python" "$BRIDGE_SOURCE_DIR/scripts/configure.py" \
+  --install-dir "$BRIDGE_INSTALL_DIR" --print-cli-mode "$@")"
 
 # The official installer verifies its release archives. A pinned release avoids
 # implicit CLI upgrades. The dedicated bin directory is already on this PATH,
 # so the installer does not need to alter the user's shell profile.
-curl --fail --silent --show-error --location --retry 2 --connect-timeout 20 --max-time 180 \
-  https://chatgpt.com/codex/install.sh -o "$BRIDGE_DOWNLOAD_DIR/codex.sh"
-env CODEX_HOME="$BRIDGE_INSTALL_DIR/codex-home" \
-  CODEX_INSTALL_DIR="$BRIDGE_INSTALL_DIR/bin" CODEX_NON_INTERACTIVE=true \
-  sh "$BRIDGE_DOWNLOAD_DIR/codex.sh" --release "$BRIDGE_CODEX_VERSION"
+if [[ "$BRIDGE_CLI_MODE" == managed ]]; then
+  curl --fail --silent --show-error --location --retry 2 --connect-timeout 20 --max-time 180 \
+    https://chatgpt.com/codex/install.sh -o "$BRIDGE_DOWNLOAD_DIR/codex.sh"
+  env CODEX_HOME="$BRIDGE_INSTALL_DIR/codex-home" \
+    CODEX_INSTALL_DIR="$BRIDGE_INSTALL_DIR/bin" CODEX_NON_INTERACTIVE=true \
+    sh "$BRIDGE_DOWNLOAD_DIR/codex.sh" --release "$BRIDGE_CODEX_VERSION"
+fi
 
 "$BRIDGE_INSTALL_DIR/venv/bin/python" "$BRIDGE_SOURCE_DIR/scripts/configure.py" \
   --install-dir "$BRIDGE_INSTALL_DIR" "$@"

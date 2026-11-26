@@ -4,6 +4,8 @@ import json
 import os
 import signal
 
+BRIDGE_VERSION = '2.1.0'
+
 
 class TransportError(ConnectionError):
     pass
@@ -33,7 +35,7 @@ class AppServer:
             limit=8 * 1024 * 1024)
         self.reader = asyncio.create_task(self._read())
         await self.call('initialize', {'clientInfo': {'name': 'antigravity_codex_bridge',
-            'version': '2.0.0'}, 'capabilities': {'experimentalApi': True}})
+            'version': BRIDGE_VERSION}, 'capabilities': {'experimentalApi': True}})
         await self.send({'method': 'initialized', 'params': {}})
         return self
 

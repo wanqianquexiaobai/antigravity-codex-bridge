@@ -9,6 +9,7 @@ Gemini 负责创意、设计、拆任务和验收；Codex 负责实现与验证�
 
 1. 首次使用调用 `codex_health`，确认 `bridge_version` 为 2.x、登录有效。需要选择模型时调用 `codex_models`；需要额度细节时调用 `codex_quota`。数据缓存 60 秒，必要时传 `refresh=true`。额度是服务提供的时间窗口百分比和恢复时间，不是剩余 token 数；缺失值视为未知。`default_model` 是默认配置/目录值，任务开始后的 `actual_model` 才是本轮实际模型。
 2. 在 `codex_submit.task` 写明目标、设计、文件范围、约束和验收检查。聊天记录和图片不自动传递；补充必要描述及可访问文件路径。使用具体项目的绝对目录。分析用 `read-only`；已授权的实现用 `workspace-write`。
+   用户指定思考强度时，从 `codex_models` 核对所选模型的 `supported_reasoning_efforts`，把对应值放进 `codex_submit.reasoning_effort`。如果该模型不支持用户指定的值，说明可选档位。省略该参数会使用 Codex 的配置和模型默认值。续接任务默认继承上次选择，用户指定新档位时传 `codex_continue.reasoning_effort`。
 3. 每个任务使用唯一 `request_id`，提交重试时复用原 ID 和完全相同的参数。保存 `job_id`，不要把提交成功当成任务完成。同一服务只允许一个活动任务，包括等待回答和退避重试。
 4. 默认最多重试 2 次，始终受原始总时限约束。连接/服务暂时失败可自动重试；登录失效、额度不足、配置/权限错误、问题等待超时及取消不自动重试。发布、推送、外部写入等不可盲目重复的任务应指定 `max_retries=0`，并遵循用户对该动作的授权。重试会恢复同一会话并检查已产生的修改，不保证外部动作恰好执行一次。
 5. 调用 `codex_status(job_id, wait_seconds=20, after_cursor=上次cursor)` 获取增量进度。首次可不传游标。返回 `more_events=true` 时用新游标、`wait_seconds=0` 取完余下事件。`unchanged=true` 时不重复转述进度，也不要读取原始日志来填充上下文。

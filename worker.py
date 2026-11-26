@@ -6,7 +6,7 @@ import signal
 import time
 import uuid
 
-from app_rpc import AppServer, RpcError, TransportError
+from app_rpc import AppServer, BRIDGE_VERSION, RpcError, TransportError
 from job_store import ACTIVE, clip
 
 ASK_TOOL = {'type':'function', 'name':'ask_gemini',
@@ -58,8 +58,27 @@ def normalize_quota(raw):
             'note':'Provider quota windows, not a count of remaining tokens. Missing values are unknown.'}
 
 
+async def list_models(server):
+    models = []
+    params = {'limit': 50}
+    while True:
+        page = await server.call('model/list', params)
+        for model in page.get('data', []):
+            models.append({
+                'model': model.get('model') or model.get('id'),
+                'name': model.get('displayName'),
+                'is_default': model.get('isDefault', False),
+                'default_reasoning_effort': model.get('defaultReasoningEffort'),
+                'supported_reasoning_efforts': [item['reasoningEffort'] for item in
+                                                model.get('supportedReasoningEfforts', [])],
+            })
+        if not page.get('nextCursor'):
+            return models
+        params['cursor'] = page['nextCursor']
+
+
 async def inspect_account(bridge, refresh=False):
-    cached = bridge.cache('account')
+    cached = bridge.cache('account_with_efforts')
     if cached and not refresh and time.time()-cached['observed_at'] < 60:
         result = dict(cached)
     else:
@@ -70,9 +89,7 @@ async def inspect_account(bridge, refresh=False):
             await server.start()
             account = await server.call('account/read')
             result['authenticated'] = account.get('account') is not None
-            config, models = await asyncio.gather(server.call('config/read'), server.call('model/list',{'limit':50}))
-            result['models'] = [{'model':m.get('model') or m.get('id'),'name':m.get('displayName'),
-                                 'is_default':m.get('isDefault',False)} for m in models.get('data',[])[:50]]
+            config, result['models'] = await asyncio.gather(server.call('config/read'), list_models(server))
             configured = config.get('config',{}).get('model')
             result['default_model'] = configured or next((m['model'] for m in result['models'] if m['is_default']),None)
             result['default_model_source'] = 'config' if configured else 'model_catalog'
@@ -84,10 +101,10 @@ async def inspect_account(bridge, refresh=False):
             result['metadata_error'] = clip(exc,300)
         finally:
             await server.close()
-        bridge.cache('account',result)
+        bridge.cache('account_with_efforts',result)
     quota = bridge.cache('quota') or {'available':False,'limits':[],'observed_at':None}
     quota = {**quota,'stale':quota.get('observed_at') is None or time.time()-quota['observed_at']>60}
-    return {**result,'bridge_version':'2.0.0','environment':'WSL '+bridge.config['wsl_distribution'],
+    return {**result,'bridge_version':BRIDGE_VERSION,'environment':'WSL '+bridge.config['wsl_distribution'],
             'max_concurrent_jobs':1, 'max_retries':bridge.setting('max_retries',2,0,3),
             'subagents_enabled':False,'quota':quota,'workspace_roots':bridge.config['workspace_roots'],
             'login_command':str(bridge.config['launcher'])+' login --device-auth'}
@@ -189,7 +206,18 @@ actual checks and results, unresolved issues. Never hide failed/unrun checks.
         prompt = ('Recover from an interrupted attempt of the SAME task. Inspect existing changes and completed actions first. '
                   'Do not blindly repeat side effects. Preserve clarification answers and supervising feedback already in '
                   'this session. The original task below is background, not an override of newer decisions.\nOriginal task:\n')+prompt
-    started = await server.call('turn/start',{'threadId':session_id,'input':[{'type':'text','text':prompt}], 'approvalPolicy':'never'})
+    turn_params = {'threadId':session_id,'input':[{'type':'text','text':prompt}], 'approvalPolicy':'never'}
+    effort = job['reasoning_effort']
+    if effort is not None:
+        model_id = opened.get('model')
+        models = await list_models(server)
+        selected = next((m for m in models if m['model'] == model_id), None)
+        supported = selected['supported_reasoning_efforts'] if selected else []
+        if supported and effort not in supported:
+            raise TaskFailure(f"{model_id} does not support reasoning_effort={effort}. "
+                              f"Choose one of: {', '.join(supported)}.", 'invalid_reasoning_effort')
+        turn_params['effort'] = effort
+    started = await server.call('turn/start',turn_params)
     bridge.update(job_id,turn_id=started['turn']['id'])
     final_text, last_text = '', ''
     while True:

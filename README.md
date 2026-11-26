@@ -1,6 +1,6 @@
 # Antigravity → Codex（WSL）
 
-让 Antigravity 中的 Gemini 负责创意、设计、拆任务和验收，通过 MCP 调用 WSL 中独立安装的 Codex CLI，完成实现、修复与测试。
+让 Antigravity 中的 Gemini 负责创意、设计、拆任务和验收，通过 MCP 调用 WSL 中的 Codex CLI，完成实现、修复与测试。插件可以共用终端里的 CLI，并使用独立的配置和登录。
 
 这是一套个人协作工具，非 Google 或 OpenAI 官方项目。仓库只包含程序、安装脚本与协作规则；每台电脑都需要自行登录 Codex。
 
@@ -61,6 +61,12 @@ bash install.sh
 
 安装脚本会下载独立的 uv、Python、MCP SDK 和 Codex CLI，生成本机路径，并合并 Windows 与 WSL 两侧的 Antigravity 配置。默认安装在 `~/.local/share/antigravity-codex`（设置了 `XDG_DATA_HOME` 时使用该目录），不会替换日常使用的 Codex 配置，也不会复制旧电脑的登录信息。现有配置修改前会备份。
 
+如已在 WSL 终端安装 Codex CLI，可让插件共用它，节省一份 CLI 的空间。将下方路径换成终端中 `command -v codex` 所显示的绝对路径。插件仍使用自己的登录和配置，后续安装更新会沿用选定的 CLI。
+
+```bash
+bash install.sh --codex-bin "$HOME/.local/bin/codex"
+```
+
 如果 Windows 用户目录无法自动识别，手动指定：
 
 ```bash
@@ -87,7 +93,7 @@ bash install.sh --wsl-only
 
 > 请调用 codex-worker 的 codex_health，报告 authenticated 和 environment。
 
-预期 `bridge_version` 为 `2.0.0`、`authenticated` 为 `true`，`environment` 显示当前 WSL 发行版。健康检查还会报告 `default_model`、额度与并发/重试限制；具体任务的实际模型以状态中的 `actual_model` 为准。
+预期 `bridge_version` 为 `2.1.0`、`authenticated` 为 `true`，`environment` 显示当前 WSL 发行版。健康检查还会报告 `default_model`、额度与并发/重试限制；具体任务的实际模型以状态中的 `actual_model` 为准。
 
 也可以从仓库目录检查实际 MCP 连接；这个检查只检查程序和登录，不会提交模型任务：
 
@@ -106,7 +112,7 @@ Gemini 必须把目标、上下文、文件路径、限制和验收标准写入�
 | MCP 工具 | 用途 |
 | --- | --- |
 | `codex_health` | 检查登录、默认模型、额度与执行限制 |
-| `codex_models` | 查询可用模型与默认模型 |
+| `codex_models` | 查询可用模型、默认模型及各模型支持的思考强度和默认档位 |
 | `codex_quota` | 查询额度窗口、剩余比例与恢复时间 |
 | `codex_submit` | 提交任务，立即获得 `job_id` |
 | `codex_status` | 用 `after_cursor` 查询增量进度与待回答问题，每次最多等 30 秒 |
@@ -116,6 +122,12 @@ Gemini 必须把目标、上下文、文件路径、限制和验收标准写入�
 | `codex_continue` | 续接指定任务的原会话，得到新的 `job_id` |
 | `codex_cancel` | 请求取消，已写入的内容保留 |
 | `codex_list_jobs` | 找回任务，并在预算内恢复已失去工作进程的任务 |
+
+### 按任务选择思考强度
+
+在 Antigravity 中可以直接说「用 `gpt-6.2-sol`，以 `high` 思考强度审查这个项目」。Gemini 从 `codex_models` 返回的 `supported_reasoning_efforts` 中选择该模型支持的值，通过 `codex_submit` 的 `model` 和 `reasoning_effort` 参数提交。每个模型的目录默认值见 `default_reasoning_effort`。
+
+新任务省略 `reasoning_effort` 时使用 Codex 自身的配置和模型默认值。续接任务默认沿用上次选择，也可以在 `codex_continue` 中指定新档位。自动重试沿用本次任务的选择。`codex_status` 和 `codex_result` 中的 `reasoning_effort` 记录任务指定或继承的值，`null` 表示交给 Codex 决定。
 
 ## 工作范围与限制
 
@@ -150,7 +162,7 @@ Gemini 的协作 skill 已覆盖以下流程，日常不需要你手工调用工
 
 额度数据通常缓存 60 秒，也会接收执行过程中的服务更新。传 `refresh=true` 可主动刷新；检查 `observed_at` 和 `stale` 判断新鲜度。不支持的额度或余额保留为未知，积分余额为零也不直接等同于订阅额度耗尽。`usage.session_total` 是会话累计值，`last_reported` 保留最近一次服务用量数据；二者都不是账号剩余额度。
 
-执行端使用官方 Codex App Server 的 stdio 双向协议，包含实验性的动态提问工具接口，因此固定了已测试的 CLI 版本。每次创建和恢复会话都强制关闭内置多代理，并通过执行规则禁止嵌套启动其他 Codex。完整历史留在 Codex 一侧；只有所需的短消息、问题和报告进入 Gemini 上下文。
+执行端使用官方 Codex App Server 的 stdio 双向协议，包含实验性的动态提问工具接口。默认安装方式固定使用已测试的 CLI 版本，使用 `--codex-bin` 时则随所选 CLI 升级。每次创建和恢复会话都强制关闭内置多代理，并通过执行规则禁止嵌套启动其他 Codex。完整历史留在 Codex 一侧；只有所需的短消息、问题和报告进入 Gemini 上下文。
 
 ## 其他磁盘与运行工具
 

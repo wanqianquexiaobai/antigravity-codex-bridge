@@ -74,7 +74,8 @@ def check_idle(base):
 
 
 def build_plan(base, user_home, windows_home, distribution, username,
-               workspace_roots=(), replace_existing=False, source=SOURCE, wsl_config_dir=None):
+               workspace_roots=(), replace_existing=False, source=SOURCE, wsl_config_dir=None,
+               codex_bin=None):
     """Validate every input before returning files to write; no mutations here."""
     base, user_home = linux_path(base), linux_path(user_home)
     if base == user_home or base == Path("/") or base.is_relative_to(user_home / ".codex"):
@@ -88,6 +89,11 @@ def build_plan(base, user_home, windows_home, distribution, username,
     check_idle(base)
     settings_path = base / "app/settings.json"
     previous = read_json(settings_path)
+    managed_cli = base / "bin/codex"
+    # Keep the stable launcher path so upgrades to the shared CLI are picked up.
+    binary = Path(codex_bin or previous.get("codex_binary") or managed_cli).expanduser()
+    if binary != managed_cli and (not binary.is_absolute() or not binary.is_file() or not os.access(binary, os.X_OK)):
+        raise ValueError("The shared Codex CLI must be an absolute path to an executable: " + str(binary))
     roots = list(previous.get("workspace_roots", [])) or [str(user_home)]
     if windows_home and (windows_home / "Documents").is_dir():
         roots.append(str(windows_home / "Documents"))
@@ -104,7 +110,7 @@ def build_plan(base, user_home, windows_home, distribution, username,
     if windows_home:
         protected += [windows_home / name for name in (".codex", ".gemini", ".ssh")]
     settings = {**previous,
-        "codex_binary": str(base / "bin/codex"), "codex_home": str(base / "codex-home"),
+        "codex_binary": str(binary), "codex_home": str(base / "codex-home"),
         "state_directory": str(base / "state"), "launcher": str(base / "bin/codex-worker"),
         "wsl_distribution": distribution, "workspace_roots": roots,
         "protected_directories": list(dict.fromkeys([
@@ -233,6 +239,8 @@ def main():
     location.add_argument("--windows-home")
     location.add_argument("--wsl-only", action="store_true")
     parser.add_argument("--workspace-root", action="append", default=[])
+    parser.add_argument("--codex-bin", help="Use an existing WSL Codex CLI executable")
+    parser.add_argument("--print-cli-mode", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--wsl-config-dir", help="Override the WSL Antigravity config directory")
     parser.add_argument("--replace-existing", action="store_true")
     parser.add_argument("--check", action="store_true", help="Validate and list targets without writing configuration")
@@ -242,7 +250,11 @@ def main():
         base = linux_path(args.install_dir)
         plan = build_plan(base, Path.home(), windows_home, os.environ.get("WSL_DISTRO_NAME", ""),
                           getpass.getuser(), args.workspace_root, args.replace_existing,
-                          wsl_config_dir=args.wsl_config_dir)
+                          wsl_config_dir=args.wsl_config_dir, codex_bin=args.codex_bin)
+        if args.print_cli_mode:
+            settings = json.loads(plan[base / "app/settings.json"][0])
+            print("managed" if settings["codex_binary"] == str(base / "bin/codex") else "shared")
+            return
         if args.check:
             print("Configuration validated; target files: " + str(len(plan)))
             return

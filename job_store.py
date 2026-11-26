@@ -25,7 +25,7 @@ class JobStore:
         with self.db() as db:
             db.execute('BEGIN IMMEDIATE')
             columns = {row['name'] for row in db.execute('PRAGMA table_info(jobs)')}
-            additions = {'actual_model':'TEXT', 'attempts':'INTEGER DEFAULT 0',
+            additions = {'actual_model':'TEXT', 'reasoning_effort':'TEXT', 'attempts':'INTEGER DEFAULT 0',
                 'max_retries':'INTEGER DEFAULT 2', 'retry_at':'REAL', 'error_kind':"TEXT DEFAULT ''",
                 'turn_id':'TEXT', 'lease':"TEXT DEFAULT ''", 'worker_started':'REAL DEFAULT 0'}
             for name, definition in additions.items():
@@ -121,7 +121,8 @@ class JobStore:
             self.emit(job_id, 'recovery', 'Recovering the saved session after a worker interruption; inspect existing changes.')
             self.start_worker(job_id, lease)
 
-    def submit(self, prompt, cwd, mode, request_id, model=None, timeout_minutes=30, parent=None, max_retries=None):
+    def submit(self, prompt, cwd, mode, request_id, model=None, timeout_minutes=30, parent=None, max_retries=None,
+               reasoning_effort=None):
         if not isinstance(prompt, str) or not 1 <= len(prompt.strip()) <= 100000:
             raise ValueError('Task must contain 1–100000 characters.')
         if not re.fullmatch(r'[A-Za-z0-9_.:-]{1,120}', request_id or ''):
@@ -130,11 +131,17 @@ class JobStore:
             raise ValueError('Use read-only/workspace-write and a timeout between 1 and 120 minutes.')
         if model and not re.fullmatch(r'[A-Za-z0-9_.:-]{1,100}', model):
             raise ValueError('Invalid model identifier.')
+        if reasoning_effort is not None and (not isinstance(reasoning_effort,str) or not reasoning_effort.strip()):
+            raise ValueError('Choose a reasoning_effort from codex_models or omit it.')
         max_retries = self.setting('max_retries', 2, 0, 3) if max_retries is None else max_retries
         if not isinstance(max_retries, int) or not 0 <= max_retries <= self.setting('max_retries', 2, 0, 3):
             raise ValueError('max_retries exceeds the configured retry limit.')
         cwd = self.workspace(cwd)
-        fingerprint = hashlib.sha256(json.dumps([prompt, cwd, mode, model, timeout_minutes, parent, max_retries], ensure_ascii=False).encode()).hexdigest()
+        arguments = [prompt, cwd, mode, model, timeout_minutes, parent, max_retries]
+        # Existing request IDs for submissions without an override must still deduplicate.
+        if reasoning_effort is not None:
+            arguments.append(reasoning_effort)
+        fingerprint = hashlib.sha256(json.dumps(arguments, ensure_ascii=False).encode()).hexdigest()
         self.reap()
         job_id, lease, now = str(uuid.uuid4()), str(uuid.uuid4()), time.time()
         with self.db() as db:
@@ -150,12 +157,14 @@ class JobStore:
                 if not previous or previous['state'] not in TERMINAL or not previous['session_id']:
                     raise ValueError('Continue requires a finished job with a saved Codex session.')
                 session_id = previous['session_id']
+                if reasoning_effort is None:
+                    reasoning_effort = previous['reasoning_effort']
             if db.execute("SELECT count(*) FROM jobs WHERE state IN ('queued','running','waiting_input','retry_wait')").fetchone()[0]:
                 raise ValueError('A Codex job is already active; wait, answer its question, or cancel it.')
-            db.execute('''INSERT INTO jobs (id,request_id,fingerprint,prompt,cwd,mode,model,parent_id,session_id,
+            db.execute('''INSERT INTO jobs (id,request_id,fingerprint,prompt,cwd,mode,model,reasoning_effort,parent_id,session_id,
                 state,created,updated,deadline,max_retries,lease,worker_started)
-                VALUES (?,?,?,?,?,?,?,?,?,'queued',?,?,?,?,?,?)''',
-                (job_id,request_id,fingerprint,prompt,cwd,mode,model,parent,session_id,now,now,
+                VALUES (?,?,?,?,?,?,?,?,?,?,'queued',?,?,?,?,?,?)''',
+                (job_id,request_id,fingerprint,prompt,cwd,mode,model,reasoning_effort,parent,session_id,now,now,
                  now + timeout_minutes * 60,max_retries,lease,now))
         self.emit(job_id, 'queued', 'Task accepted.')
         self.start_worker(job_id, lease)
@@ -168,7 +177,7 @@ class JobStore:
                  'expires_at': row['expires']} for row in rows]
 
     def public(self, job):
-        keys = ('request_id','session_id','state','mode','model','actual_model','attempts','max_retries',
+        keys = ('request_id','session_id','state','mode','model','actual_model','reasoning_effort','attempts','max_retries',
                 'retry_at','deadline','error_kind','turn_id')
         with self.db() as db:
             cursor = db.execute('SELECT coalesce(max(seq),0) FROM events WHERE job_id=?', (job['id'],)).fetchone()[0]

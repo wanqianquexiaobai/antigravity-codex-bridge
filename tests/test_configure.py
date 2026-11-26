@@ -78,6 +78,21 @@ class ConfigureTests(unittest.TestCase):
         self.assertFalse(self.base.exists())
         self.assertEqual(self.mcp.read_text(), "invalid JSON")
 
+    def test_shared_cli_survives_upgrade_and_follows_launcher_symlink(self):
+        executable = self.home / "codex current version"
+        executable.touch(mode=0o700)
+        launcher = self.home / "codex"
+        launcher.symlink_to(executable)
+        configure.apply_plan(self.base, self.plan(codex_bin=str(launcher)))
+        plan = self.plan()
+        settings = json.loads(plan[self.base / "app/settings.json"][0])
+        self.assertEqual(settings["codex_binary"], str(launcher))
+        self.assertEqual(settings["codex_home"], str(self.base / "codex-home"))
+        self.assertIsNone(configure.apply_plan(self.base, plan))
+        executable.unlink()
+        with self.assertRaisesRegex(ValueError, "shared Codex CLI"):
+            self.plan()
+
     def test_conflicting_entry_requires_explicit_replace_and_keeps_backup(self):
         content = {"mcpServers": {"codex-worker": {"command": "someone-elses-bridge"}}}
         self.mcp.write_text(json.dumps(content))

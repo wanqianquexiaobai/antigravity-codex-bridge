@@ -52,7 +52,7 @@ def run_task():
              'itemId':'q-native','isBlocking':True,'questions':[{'id':'choice','header':'Choice','question':'Pick a color','options':None}]}});return
     if 'LONG_REPORT' in prompt:
         finish('start\n'+'x'*20000+'\nfinal checks');return
-    finish(json.dumps({'session':session,'cwd':str(Path.cwd()),'continued':continued}))
+    finish(json.dumps({'session':session,'cwd':str(Path.cwd()),'continued':continued, 'effort':effort}))
 
 
 continued=False
@@ -67,7 +67,10 @@ for line in sys.stdin:
     result={}
     if method=='account/read':result={'account':{'type':'chatgpt'}}
     elif method=='config/read':result={'config':{'model':None}}
-    elif method=='model/list':result={'data':[{'id':'fixture-model','model':'fixture-model','displayName':'Fixture','isDefault':True}]}
+    elif method=='model/list':
+        result={'data':[{'id':'fixture-model','displayName':'Fixture','isDefault':True,
+                         'defaultReasoningEffort':'low', 'supportedReasoningEfforts':[
+                             {'reasoningEffort':'low'}, {'reasoningEffort':'high'}]}]}
     elif method=='account/rateLimits/read':result={'rateLimits':{'limitId':'codex','primary':{'usedPercent':25,'windowDurationMins':300,'resetsAt':2000000000},'secondary':None}}
     elif method in ('thread/start','thread/resume'):
         continued=method=='thread/resume'
@@ -75,6 +78,7 @@ for line in sys.stdin:
         assert params.get('config',{}).get('agents.enabled') is False
         result={'thread':{'id':session},'model':params.get('model','fixture-model')}
     elif method=='turn/start':
+        effort=params.get('effort', 'omitted')
         prompt=params['input'][0]['text'];result={'turn':{'id':turn}}
     elif method=='turn/steer':
         assert params['expectedTurnId']==turn

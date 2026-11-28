@@ -5,6 +5,8 @@ description: 通过 codex-worker MCP 委派软件实现、修复、测试与审�
 
 # Gemini 指挥，Codex 实现
 
+用户要求快速模式时，选择 `codex_models` 中 `supports_fast_mode=true` 的指定模型，并传 `fast_mode=true`。指定模型不支持时告知用户。要求标准速度时传 `false`。新任务省略时使用 Codex 默认设置，续接省略时沿用上次选择。思考强度单独设置。快速模式可能增加额度消耗。
+
 Gemini 负责创意、设计、拆任务和验收；Codex 负责实现与验证。遵循用户对工作方式的明确要求。普通问答、纯创意讨论不必委派。
 
 1. 首次使用调用 `codex_health`，确认 `bridge_version` 为 2.x、登录有效。需要选择模型时调用 `codex_models`；需要额度细节时调用 `codex_quota`。数据缓存 60 秒，必要时传 `refresh=true`。额度是服务提供的时间窗口百分比和恢复时间，不是剩余 token 数；缺失值视为未知。`default_model` 是默认配置/目录值，任务开始后的 `actual_model` 才是本轮实际模型。

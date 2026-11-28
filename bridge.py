@@ -210,13 +210,14 @@ def make_server(bridge):
     def codex_submit(task: str, working_directory: str, request_id: str,
                      mode: Literal['read-only','workspace-write']='read-only',
                      timeout_minutes: int=30, model: str|None=None, max_retries: int|None=None,
-                     reasoning_effort: str|None=None) -> dict[str, Any]:
+                     reasoning_effort: str|None=None, fast_mode: bool|None=None) -> dict[str, Any]:
         """Start a bounded task. Include design, scope and actual acceptance checks. Default retry budget is 2.
         Choose reasoning_effort from codex_models for the selected model, or omit for Codex's default.
+        Set fast_mode=true for priority speed (may increase usage), false for standard, or omit for the CLI default.
         Same request_id and arguments deduplicate a retried submission. Poll returned job_id.
         """
         return invoke(bridge.submit,task,working_directory,mode,request_id,model,timeout_minutes,
-                      max_retries=max_retries,reasoning_effort=reasoning_effort)
+                      max_retries=max_retries,reasoning_effort=reasoning_effort,fast_mode=fast_mode)
 
     @mcp.tool(annotations=monitor)
     async def codex_status(job_id: str, wait_seconds: int=20, after_cursor: int|None=None) -> dict[str, Any]:
@@ -252,15 +253,16 @@ def make_server(bridge):
 
     @mcp.tool()
     def codex_continue(job_id: str, feedback: str, request_id: str, timeout_minutes: int=30,
-                       reasoning_effort: str|None=None) -> dict[str, Any]:
+                       reasoning_effort: str|None=None, fast_mode: bool|None=None) -> dict[str, Any]:
         """Continue a finished job's exact saved session with feedback. Returns a new job_id.
         Omit reasoning_effort to inherit the parent job's setting, or pass a supported override.
+        Omit fast_mode to inherit the parent setting, or select priority (true) or standard (false).
         For a running job use codex_send; for waiting_input use codex_reply.
         """
         def continuation():
             parent = bridge.get(job_id)
             return bridge.submit(feedback,parent['cwd'],parent['mode'],request_id,parent['model'],timeout_minutes,
-                                 parent=job_id,reasoning_effort=reasoning_effort)
+                                 parent=job_id,reasoning_effort=reasoning_effort,fast_mode=fast_mode)
         return invoke(continuation)
 
     @mcp.tool()

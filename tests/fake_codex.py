@@ -52,7 +52,7 @@ def run_task():
              'itemId':'q-native','isBlocking':True,'questions':[{'id':'choice','header':'Choice','question':'Pick a color','options':None}]}});return
     if 'LONG_REPORT' in prompt:
         finish('start\n'+'x'*20000+'\nfinal checks');return
-    finish(json.dumps({'session':session,'cwd':str(Path.cwd()),'continued':continued, 'effort':effort}))
+    finish(json.dumps({'session':session,'cwd':str(Path.cwd()),'continued':continued, 'effort':effort, 'tier':tier}))
 
 
 continued=False
@@ -69,6 +69,7 @@ for line in sys.stdin:
     elif method=='config/read':result={'config':{'model':None}}
     elif method=='model/list':
         result={'data':[{'id':'fixture-model','displayName':'Fixture','isDefault':True,
+                         'serviceTiers':[{'id':'priority','name':'Fast'}],
                          'defaultReasoningEffort':'low', 'supportedReasoningEfforts':[
                              {'reasoningEffort':'low'}, {'reasoningEffort':'high'}]}]}
     elif method=='account/rateLimits/read':result={'rateLimits':{'limitId':'codex','primary':{'usedPercent':25,'windowDurationMins':300,'resetsAt':2000000000},'secondary':None}}
@@ -79,6 +80,7 @@ for line in sys.stdin:
         result={'thread':{'id':session},'model':params.get('model','fixture-model')}
     elif method=='turn/start':
         effort=params.get('effort', 'omitted')
+        tier=params.get('serviceTierForTurn', 'omitted')
         prompt=params['input'][0]['text'];result={'turn':{'id':turn}}
     elif method=='turn/steer':
         assert params['expectedTurnId']==turn

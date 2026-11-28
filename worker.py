@@ -68,6 +68,8 @@ async def list_models(server):
                 'model': model.get('model') or model.get('id'),
                 'name': model.get('displayName'),
                 'is_default': model.get('isDefault', False),
+                'supports_fast_mode': any(tier['id'] == 'priority' for tier in model.get('serviceTiers', []))
+                                      or 'fast' in model.get('additionalSpeedTiers', []),
                 'default_reasoning_effort': model.get('defaultReasoningEffort'),
                 'supported_reasoning_efforts': [item['reasoningEffort'] for item in
                                                 model.get('supportedReasoningEfforts', [])],
@@ -78,7 +80,7 @@ async def list_models(server):
 
 
 async def inspect_account(bridge, refresh=False):
-    cached = bridge.cache('account_with_efforts')
+    cached = bridge.cache('account_with_speed_tiers')
     if cached and not refresh and time.time()-cached['observed_at'] < 60:
         result = dict(cached)
     else:
@@ -101,7 +103,7 @@ async def inspect_account(bridge, refresh=False):
             result['metadata_error'] = clip(exc,300)
         finally:
             await server.close()
-        bridge.cache('account_with_efforts',result)
+        bridge.cache('account_with_speed_tiers',result)
     quota = bridge.cache('quota') or {'available':False,'limits':[],'observed_at':None}
     quota = {**quota,'stale':quota.get('observed_at') is None or time.time()-quota['observed_at']>60}
     return {**result,'bridge_version':BRIDGE_VERSION,'environment':'WSL '+bridge.config['wsl_distribution'],
@@ -208,15 +210,21 @@ actual checks and results, unresolved issues. Never hide failed/unrun checks.
                   'this session. The original task below is background, not an override of newer decisions.\nOriginal task:\n')+prompt
     turn_params = {'threadId':session_id,'input':[{'type':'text','text':prompt}], 'approvalPolicy':'never'}
     effort = job['reasoning_effort']
-    if effort is not None:
+    fast_mode = job['fast_mode']
+    if effort is not None or fast_mode:
         model_id = opened.get('model')
         models = await list_models(server)
         selected = next((m for m in models if m['model'] == model_id), None)
+        if fast_mode and (not selected or not selected['supports_fast_mode']):
+            raise TaskFailure(f'{model_id} does not advertise Fast mode in codex_models.', 'unsupported_fast_mode')
         supported = selected['supported_reasoning_efforts'] if selected else []
-        if supported and effort not in supported:
+        if effort is not None and supported and effort not in supported:
             raise TaskFailure(f"{model_id} does not support reasoning_effort={effort}. "
                               f"Choose one of: {', '.join(supported)}.", 'invalid_reasoning_effort')
+    if effort is not None:
         turn_params['effort'] = effort
+    if fast_mode is not None:
+        turn_params['serviceTierForTurn'] = 'priority' if fast_mode else 'default'
     started = await server.call('turn/start',turn_params)
     bridge.update(job_id,turn_id=started['turn']['id'])
     final_text, last_text = '', ''

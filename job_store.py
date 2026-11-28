@@ -25,7 +25,7 @@ class JobStore:
         with self.db() as db:
             db.execute('BEGIN IMMEDIATE')
             columns = {row['name'] for row in db.execute('PRAGMA table_info(jobs)')}
-            additions = {'actual_model':'TEXT', 'reasoning_effort':'TEXT', 'attempts':'INTEGER DEFAULT 0',
+            additions = {'actual_model':'TEXT', 'reasoning_effort':'TEXT', 'fast_mode':'INTEGER', 'attempts':'INTEGER DEFAULT 0',
                 'max_retries':'INTEGER DEFAULT 2', 'retry_at':'REAL', 'error_kind':"TEXT DEFAULT ''",
                 'turn_id':'TEXT', 'lease':"TEXT DEFAULT ''", 'worker_started':'REAL DEFAULT 0'}
             for name, definition in additions.items():
@@ -122,7 +122,7 @@ class JobStore:
             self.start_worker(job_id, lease)
 
     def submit(self, prompt, cwd, mode, request_id, model=None, timeout_minutes=30, parent=None, max_retries=None,
-               reasoning_effort=None):
+               reasoning_effort=None, fast_mode=None):
         if not isinstance(prompt, str) or not 1 <= len(prompt.strip()) <= 100000:
             raise ValueError('Task must contain 1–100000 characters.')
         if not re.fullmatch(r'[A-Za-z0-9_.:-]{1,120}', request_id or ''):
@@ -141,6 +141,10 @@ class JobStore:
         # Existing request IDs for submissions without an override must still deduplicate.
         if reasoning_effort is not None:
             arguments.append(reasoning_effort)
+        if fast_mode is not None:
+            if not isinstance(fast_mode, bool):
+                raise ValueError('fast_mode must be true or false.')
+            arguments.append({'fast_mode': fast_mode})
         fingerprint = hashlib.sha256(json.dumps(arguments, ensure_ascii=False).encode()).hexdigest()
         self.reap()
         job_id, lease, now = str(uuid.uuid4()), str(uuid.uuid4()), time.time()
@@ -157,15 +161,17 @@ class JobStore:
                 if not previous or previous['state'] not in TERMINAL or not previous['session_id']:
                     raise ValueError('Continue requires a finished job with a saved Codex session.')
                 session_id = previous['session_id']
+                if fast_mode is None:
+                    fast_mode = previous['fast_mode']
                 if reasoning_effort is None:
                     reasoning_effort = previous['reasoning_effort']
             if db.execute("SELECT count(*) FROM jobs WHERE state IN ('queued','running','waiting_input','retry_wait')").fetchone()[0]:
                 raise ValueError('A Codex job is already active; wait, answer its question, or cancel it.')
             db.execute('''INSERT INTO jobs (id,request_id,fingerprint,prompt,cwd,mode,model,reasoning_effort,parent_id,session_id,
-                state,created,updated,deadline,max_retries,lease,worker_started)
-                VALUES (?,?,?,?,?,?,?,?,?,?,'queued',?,?,?,?,?,?)''',
+                state,created,updated,deadline,max_retries,lease,worker_started,fast_mode)
+                VALUES (?,?,?,?,?,?,?,?,?,?,'queued',?,?,?,?,?,?,?)''',
                 (job_id,request_id,fingerprint,prompt,cwd,mode,model,reasoning_effort,parent,session_id,now,now,
-                 now + timeout_minutes * 60,max_retries,lease,now))
+                 now + timeout_minutes * 60,max_retries,lease,now,fast_mode))
         self.emit(job_id, 'queued', 'Task accepted.')
         self.start_worker(job_id, lease)
         return self.public(self.get(job_id))
@@ -182,6 +188,7 @@ class JobStore:
         with self.db() as db:
             cursor = db.execute('SELECT coalesce(max(seq),0) FROM events WHERE job_id=?', (job['id'],)).fetchone()[0]
         return {'job_id': job['id'], **{key: job.get(key) for key in keys}, 'cursor': cursor,
+                'fast_mode': None if job['fast_mode'] is None else bool(job['fast_mode']),
                 'progress': clip(job['progress'], self.setting('progress_max_chars',600,100,1500)),
                 'error': clip(job['error'],600), 'usage': json.loads(job['usage']),
                 'next_action': 'codex_reply' if job['state']=='waiting_input' else 'codex_status' if job['state'] in ACTIVE else 'codex_result'}

@@ -93,7 +93,7 @@ bash install.sh --wsl-only
 
 > 请调用 codex-worker 的 codex_health，报告 authenticated 和 environment。
 
-预期 `bridge_version` 为 `2.1.0`、`authenticated` 为 `true`，`environment` 显示当前 WSL 发行版。健康检查还会报告 `default_model`、额度与并发/重试限制；具体任务的实际模型以状态中的 `actual_model` 为准。
+预期 `bridge_version` 为 `2.2.0`、`authenticated` 为 `true`，`environment` 显示当前 WSL 发行版。健康检查还会报告 `default_model`、额度与并发/重试限制；具体任务的实际模型以状态中的 `actual_model` 为准。
 
 也可以从仓库目录检查实际 MCP 连接；这个检查只检查程序和登录，不会提交模型任务：
 
@@ -128,6 +128,12 @@ Gemini 必须把目标、上下文、文件路径、限制和验收标准写入�
 在 Antigravity 中可以直接说「用 `gpt-6.2-sol`，以 `high` 思考强度审查这个项目」。Gemini 从 `codex_models` 返回的 `supported_reasoning_efforts` 中选择该模型支持的值，通过 `codex_submit` 的 `model` 和 `reasoning_effort` 参数提交。每个模型的目录默认值见 `default_reasoning_effort`。
 
 新任务省略 `reasoning_effort` 时使用 Codex 自身的配置和模型默认值。续接任务默认沿用上次选择，也可以在 `codex_continue` 中指定新档位。自动重试沿用本次任务的选择。`codex_status` 和 `codex_result` 中的 `reasoning_effort` 记录任务指定或继承的值，`null` 表示交给 Codex 决定。
+
+### 按任务开启快速模式
+
+在 Antigravity 中说「让 Codex 用快速模式审查这个项目」。Gemini 可以通过 `codex_models` 的 `supports_fast_mode` 检查模型支持情况。快速模式可能消耗更多额度。
+
+`codex_submit` 接受可选参数 `fast_mode`。传 `true` 请求快速模式，传 `false` 请求标准速度，省略时使用 Codex 默认设置。思考强度可独立指定。续接和自动重试沿用任务的设置。要在续接时关闭快速模式，可以说「继续上次任务，这次用标准速度」，或传 `codex_continue.fast_mode=false`。
 
 ## 工作范围与限制
 
@@ -214,7 +220,7 @@ bash install.sh
 
 初始固定版本：Codex CLI `0.169.0`、Python `3.12.14`、uv `0.12.5`、MCP Python SDK `2.3.0`。Python 依赖固定在 `requirements.lock.txt`。它们是本项目验证所用的版本，并非声称一直是最新版本。
 
-仓库包含 27 项服务与安装配置测试；不需要真实账号即可运行：
+运行服务与安装配置测试无需登录真实账号。
 
 ```bash
 ~/.local/share/antigravity-codex/venv/bin/python -m unittest discover -s tests -v

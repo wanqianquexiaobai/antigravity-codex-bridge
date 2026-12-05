@@ -41,7 +41,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         }))
         self.bridge = module.Bridge(self.config)
         self.params = StdioServerParameters(command=sys.executable,
-            args=[str(SOURCE),'--config',str(self.config),'serve'])
+            args=[str(SOURCE),'--config',str(self.config),'serve-full'])
 
     async def asyncTearDown(self):
         for job in self.bridge.list_jobs(50):
@@ -95,6 +95,53 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(result['output'])['effort'],'low')
         self.assertEqual(json.loads(result['output'])['tier'],'default')
         self.assertIs(result['fast_mode'],False)
+
+    async def test_conversation_tools_and_question_round_trip(self):
+        params = StdioServerParameters(command=sys.executable, args=[str(SOURCE),'--config',str(self.config)])
+        async with Client(params) as client:
+            async def call(tool, arguments):
+                result = await client.call_tool(tool, arguments)
+                self.assertFalse(result.is_error, result.content)
+                self.assertEqual(len(result.content), 1)
+                self.assertIsNone(result.structured_content)
+                return json.loads(result.content[0].text)
+
+            self.assertEqual({t.name for t in (await client.list_tools()).tools}, {'codex_submit','codex_chat'})
+            args = {'task':'TOOL_BURST ASK_ME', 'working_directory':str(self.project), 'request_id':'compact'}
+            question = await call('codex_submit', args)
+            self.assertEqual(set(question), {'job_id','state','questions'})
+            with self.bridge.db() as db:
+                count = db.execute("SELECT count(*) FROM events WHERE job_id=? AND kind IN ('command','files')",
+                                   (question['job_id'],)).fetchone()[0]
+            self.assertEqual(count, 75)
+            self.assertNotIn('private-', json.dumps(question))
+            self.assertEqual(await call('codex_submit', args), question)
+            reply = await call('codex_chat', {'job_id':question['job_id'],
+                               'question_id':question['questions'][0]['question_id'], 'answers':{'answer':'A'}})
+            self.assertEqual(set(reply), {'job_id','state','report'})
+            self.assertIn('Received answer', reply['report'])
+            follow = await call('codex_submit', {'task':'LONG_REPORT','continue_from':reply['job_id'],
+                                'request_id':'compact-follow','fast_mode':True})
+            self.assertEqual(follow['report_offset'], 0)
+            page = await call('codex_chat', {'job_id':follow['job_id'], 'report_offset':0})
+            self.assertEqual(page['report_offset'], 4000)
+            failure = await call('codex_submit', {**args,'task':'REPORT_FAILURE','request_id':'compact-error'})
+            self.assertEqual(failure['state'], 'failed')
+            self.assertIn('verification failed', failure['error'])
+
+    async def test_conversation_filters_tool_events_and_repeated_messages(self):
+        from conversation import wait_for_conversation
+        job = self.bridge.submit('WAIT_FOR_CANCEL',str(self.project),'read-only','compact-events')
+        job_id = job['job_id']
+        self.bridge.emit(job_id, 'commentary', 'Checking the parser.')
+        self.bridge.emit(job_id, 'command', 'private command')
+        self.bridge.emit(job_id, 'files', 'private file')
+        first = await wait_for_conversation(self.bridge,job_id,wait_seconds=0)
+        data = json.loads(first.content[0].text)
+        self.assertEqual(data['message'], 'Checking the parser.')
+        second = await wait_for_conversation(self.bridge,job_id,data['cursor'],wait_seconds=0)
+        self.assertEqual(set(json.loads(second.content[0].text)), {'job_id','state','cursor'})
+        self.assertNotIn('private',first.content[0].text + second.content[0].text)
 
     async def test_idempotency_and_concurrent_job_guard(self):
         args=('WAIT_FOR_CANCEL',str(self.project),'read-only','same-request')

@@ -128,4 +128,4 @@ fi
 "$BRIDGE_INSTALL_DIR/venv/bin/python" "$BRIDGE_INSTALL_DIR/app/bridge.py" health
 printf '\nInstallation complete. Log in to this independent Codex environment:\n  %q login --device-auth\n' \
   "$BRIDGE_INSTALL_DIR/bin/codex-worker"
-printf 'Then restart Antigravity and ask Gemini to call codex-worker/codex_health.\n'
+printf 'Then restart Antigravity and check that codex-worker exposes codex_submit and codex_chat.\n'

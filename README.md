@@ -9,14 +9,9 @@
                           ← 进度、报告、验证结果 ←
 ```
 
-## v2：可观察、可问答的执行代理
+## 对话与报告
 
-- **模型和额度**：查询可用模型、默认模型和额度窗口；运行中的 `actual_model` 回报实际模型，额度给出服务返回的剩余比例、恢复时间和可用的积分字段。未知数据明确标记，不用 token 消耗倒推余额。
-- **执行中问答**：Codex 可用 `ask_gemini` 发起问题。Gemini 收到 `waiting_input` 后用 `codex_reply` 回答，Codex 在同一轮继续；`codex_send` 可向运行中的任务补充要求。
-- **有限异常重试**：默认最多重试 2 次（总共 3 次尝试），限于连接断开和暂时的服务故障；恢复原会话并检查已有修改。等待回答、退避重试也占用唯一活动任务名额。
-- **上下文控制**：状态使用增量游标和去重，默认进度最多 600 字符，报告节选最多 2000 字符，完整报告按需分页。内部推理、完整会话和原始命令输出不自动回传给 Gemini。
-
-Gemini 仍需遵循协作规则并持续查询。服务不会自动唤醒已关闭的 Antigravity 对话；所有账户登录与用户专属决策仍由用户完成。
+Antigravity 默认发现两个工具。Gemini 提交任务后，桥接服务在本机等待 Codex。命令执行、文件变更、用量和重试事件留在本机。Codex 需要答复时，桥接服务返回问题。任务结束时，同一次调用返回报告。
 
 <a id="deploy-with-codex"></a>
 
@@ -89,13 +84,7 @@ bash install.sh --wsl-only
 
 ## 验证连接
 
-重启 Antigravity，在新对话中说：
-
-> 请调用 codex-worker 的 codex_health，报告 authenticated 和 environment。
-
-预期 `bridge_version` 为 `2.2.0`、`authenticated` 为 `true`，`environment` 显示当前 WSL 发行版。健康检查还会报告 `default_model`、额度与并发/重试限制；具体任务的实际模型以状态中的 `actual_model` 为准。
-
-也可以从仓库目录检查实际 MCP 连接；这个检查只检查程序和登录，不会提交模型任务：
+在 Antigravity 重新加载 `codex-worker`，确认工具列表显示 `codex_submit` 和 `codex_chat`。从仓库目录运行以下命令，可检查实际 MCP 连接和 Codex 登录状态。
 
 ```bash
 ~/.local/share/antigravity-codex/venv/bin/python scripts/doctor.py
@@ -111,29 +100,12 @@ Gemini 必须把目标、上下文、文件路径、限制和验收标准写入�
 
 | MCP 工具 | 用途 |
 | --- | --- |
-| `codex_health` | 检查登录、默认模型、额度与执行限制 |
-| `codex_models` | 查询可用模型、默认模型及各模型支持的思考强度和默认档位 |
-| `codex_quota` | 查询额度窗口、剩余比例与恢复时间 |
-| `codex_submit` | 提交任务，立即获得 `job_id` |
-| `codex_status` | 用 `after_cursor` 查询增量进度与待回答问题，每次最多等 30 秒 |
-| `codex_reply` | 回复指定问题，让同一轮任务继续 |
-| `codex_send` | 向正在执行的一轮补充要求，支持请求去重 |
-| `codex_result` | 默认获取短节选，`view="full"` 分页读取完整报告 |
-| `codex_continue` | 续接指定任务的原会话，得到新的 `job_id` |
-| `codex_cancel` | 请求取消，已写入的内容保留 |
-| `codex_list_jobs` | 找回任务，并在预算内恢复已失去工作进程的任务 |
+| `codex_submit` | 提交任务，或用 `continue_from` 续接已结束的任务。返回问题、简短近况或最终报告。 |
+| `codex_chat` | 等待同一任务、回答问题、补充要求、取消，或按需读取完整报告。 |
 
-### 按任务选择思考强度
+每次调用最多等待 5 分钟。Codex 提问或任务结束会提前返回。等待到期时，服务最多附上最近一条新的 Codex 发言，最长 320 字符。下次跟进传回 `cursor`。短任务可以在提交调用中直接拿到报告。关闭对话后，任务可在 WSL 中继续运行，完成后不会主动唤醒 Antigravity。
 
-在 Antigravity 中可以直接说「用 `gpt-6.2-sol`，以 `high` 思考强度审查这个项目」。Gemini 从 `codex_models` 返回的 `supported_reasoning_efforts` 中选择该模型支持的值，通过 `codex_submit` 的 `model` 和 `reasoning_effort` 参数提交。每个模型的目录默认值见 `default_reasoning_effort`。
-
-新任务省略 `reasoning_effort` 时使用 Codex 自身的配置和模型默认值。续接任务默认沿用上次选择，也可以在 `codex_continue` 中指定新档位。自动重试沿用本次任务的选择。`codex_status` 和 `codex_result` 中的 `reasoning_effort` 记录任务指定或继承的值，`null` 表示交给 Codex 决定。
-
-### 按任务开启快速模式
-
-在 Antigravity 中说「让 Codex 用快速模式审查这个项目」。Gemini 可以通过 `codex_models` 的 `supports_fast_mode` 检查模型支持情况。快速模式可能消耗更多额度。
-
-`codex_submit` 接受可选参数 `fast_mode`。传 `true` 请求快速模式，传 `false` 请求标准速度，省略时使用 Codex 默认设置。思考强度可独立指定。续接和自动重试沿用任务的设置。要在续接时关闭快速模式，可以说「继续上次任务，这次用标准速度」，或传 `codex_continue.fast_mode=false`。
+在 Antigravity 中说「用快速模式和 high 思考强度审查这个项目」，即可传入 `fast_mode=true` 和 `reasoning_effort="high"`。模型可用 `model` 指定。新任务省略这些参数会使用默认设置。续接任务沿用原设置，传 `fast_mode=false` 可改用标准速度。快速模式可能增加额度消耗。
 
 ## 工作范围与限制
 
@@ -150,23 +122,13 @@ Gemini 必须把目标、上下文、文件路径、限制和验收标准写入�
 
 Gemini 的协作 skill 已覆盖以下流程，日常不需要你手工调用工具。
 
-任务进入 `waiting_input` 时，`codex_status.questions` 返回外层 `question_id`，以及每个问题的内层 `id`。例如：
-
-```json
-{
-  "job_id": "任务返回的编号",
-  "question_id": "这次提问的编号",
-  "answers": {"answer": "采用方案 B"}
-}
-```
-
-把这个对象传给 `codex_reply`。相同回答重复提交不会重复生效，冲突回答会被拒绝。问题默认最多等待 10 分钟；到期后任务失败并保留现场，Gemini 可决定是否续接。账号、秘密和权限扩大不能通过普通问题回答绕过。`codex_send` 的送达状态会作为进度事件返回；连接故障时不要把“已排队”当成“已送达”。
+收到 `questions` 时，用 `codex_chat(job_id, question_id, answers)` 回复。每个答案以问题的内层 `id` 为键。使用 `message` 和稳定的 `request_id` 可补充要求。用户取消时传 `cancel=true`。相同任务或消息在连接中断后重试时，使用原请求编号和原参数。
 
 自动重试仅处理连接中断和服务暂时故障，按 2、4 秒等指数退避，单次最多 30 秒。登录失效、额度不足、权限/配置错误、上下文耗尽、取消和提问超时不会自动重试。默认 2 次重试，配置硬上限最多 3 次；调用者可以降低预算，包括设为 0。这里限制的是桥接层的任务尝试次数，不是模型请求总数；每次尝试内部可包含多轮模型调用和客户端自身重试，整体仍受任务总时限约束。模型报告测试失败也不会被误当作网络错误无限重跑。涉及外部发布、推送等不可盲目重复的动作，应设 `max_retries=0`。恢复会话不等于事务回滚，也不提供外部动作“恰好一次”的保证。
 
-状态查询保存并传回上次的 `cursor`；`unchanged=true` 时仅返回短状态，避免重复长消息。`more_events=true` 时继续用新游标读取。报告节选是有截断提示的文本，不是额外调用模型生成的语义摘要；`truncated=true` 时应按验收需要读取完整内容。完整报告默认每页 4000 字符、最多 8000 字符。错误和失败检查不能因节选而被忽略。
+最终报告默认节选至 2000 字符。返回 `report_offset` 表示还有内容，按需把偏移值传给 `codex_chat` 读取全文，每页 4000 字符。失败、取消和超时会同时返回错误。模型结束本轮并不保证所有检查通过。
 
-额度数据通常缓存 60 秒，也会接收执行过程中的服务更新。传 `refresh=true` 可主动刷新；检查 `observed_at` 和 `stale` 判断新鲜度。不支持的额度或余额保留为未知，积分余额为零也不直接等同于订阅额度耗尽。`usage.session_total` 是会话累计值，`last_reported` 保留最近一次服务用量数据；二者都不是账号剩余额度。
+本地诊断可使用 `scripts/doctor.py`。其他客户端如需旧版 11 个工具，可在安装目录的 WSL 终端运行 `venv/bin/python app/bridge.py serve-full`。Antigravity 的默认启动器使用精简接口。
 
 执行端使用官方 Codex App Server 的 stdio 双向协议，包含实验性的动态提问工具接口。默认安装方式固定使用已测试的 CLI 版本，使用 `--codex-bin` 时则随所选 CLI 升级。每次创建和恢复会话都强制关闭内置多代理，并通过执行规则禁止嵌套启动其他 Codex。完整历史留在 Codex 一侧；只有所需的短消息、问题和报告进入 Gemini 上下文。
 
@@ -212,7 +174,7 @@ git pull --ff-only
 bash install.sh
 ```
 
-先结束正在执行的任务，并关闭 Antigravity 中的这个 MCP 服务，再更新。脚本会拒绝覆盖存在活动任务的环境。重复安装保留已有工作区列表、执行路径、登录文件与自定义 Codex 配置；分工规则和服务程序会随仓库更新。v2 在已有任务数据库上增加字段，保留旧任务和会话；升级后需要重启 Antigravity 的 MCP 服务，重新发现 11 个工具。安装过程中发生配置写入错误，会恢复已改动的配置文件；下载的运行环境不属于该回滚范围。
+先结束正在执行的任务，并关闭 Antigravity 中的这个 MCP 服务，再更新。脚本会拒绝覆盖存在活动任务的环境。重复安装保留已有工作区列表、执行路径、登录文件与自定义 Codex 配置；分工规则和服务程序会随仓库更新。v2 在已有任务数据库上增加字段，保留旧任务和会话；升级后需要重启 Antigravity 的 MCP 服务，重新发现两个对话工具。安装过程中发生配置写入错误，会恢复已改动的配置文件；下载的运行环境不属于该回滚范围。
 
 发现已有不同的 `codex-worker` 项时，默认停止。检查后确实要替换，可加 `--replace-existing`；原内容会进入备份。停用时，在 Antigravity 禁用 `codex-worker`，并移除或停用 `codex-delegation` 规则即可，无需退出日常 Codex。
 

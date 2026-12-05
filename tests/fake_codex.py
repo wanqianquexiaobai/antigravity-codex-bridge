@@ -27,6 +27,13 @@ def finish(text, error=None):
 
 def run_task():
     time.sleep(.15)
+    if 'TOOL_BURST' in prompt:
+        for n in range(25):
+            item = {'type':'commandExecution', 'command':f'private-command-{n}', 'exitCode':0}
+            notify('item/started', {'threadId':session, 'item':item})
+            notify('item/completed', {'threadId':session, 'item':item})
+            notify('item/completed', {'threadId':session, 'item':{
+                'type':'fileChange', 'changes':[{'path':f'private-path-{n}'}]}})
     notify('thread/tokenUsage/updated',{'threadId':session,'tokenUsage':{'last':{'inputTokens':12,'outputTokens':5},'total':{'inputTokens':12,'outputTokens':5},'modelContextWindow':128000}})
     if 'QUOTA_FAIL' in prompt:
         finish('',{'message':'quota exhausted','codexErrorInfo':'usageLimitExceeded'});return

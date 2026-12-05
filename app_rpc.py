@@ -4,7 +4,7 @@ import json
 import os
 import signal
 
-BRIDGE_VERSION = '2.2.0'
+BRIDGE_VERSION = '3.0.0'
 
 
 class TransportError(ConnectionError):

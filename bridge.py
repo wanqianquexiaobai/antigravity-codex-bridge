@@ -72,7 +72,7 @@ class Bridge(JobStore):
         with self.db() as db:
             row = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
         if row is None:
-            raise ValueError("Unknown job_id; use codex_list_jobs to recover the correct ID.")
+            raise ValueError("Unknown job_id. Use the ID returned for this task.")
         return dict(row)
 
 
@@ -281,7 +281,7 @@ def make_server(bridge):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--config',default=str(Path(__file__).with_name('settings.json')))
-    parser.add_argument('action',choices=('serve','worker','health'),nargs='?',default='serve')
+    parser.add_argument('action',choices=('serve','serve-full','worker','health'),nargs='?',default='serve')
     parser.add_argument('job_id',nargs='?')
     parser.add_argument('--lease',default='')
     args = parser.parse_args()
@@ -290,8 +290,11 @@ def main():
         asyncio.run(bridge.worker(args.job_id,args.lease))
     elif args.action=='health':
         print(json.dumps(asyncio.run(bridge.health(True)),ensure_ascii=False,indent=2))
-    else:
+    elif args.action=='serve-full':
         make_server(bridge).run(transport='stdio')
+    else:
+        from conversation import make_conversation_server
+        make_conversation_server(bridge).run(transport='stdio')
 
 
 if __name__=='__main__':

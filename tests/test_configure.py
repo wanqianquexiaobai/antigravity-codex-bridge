@@ -71,6 +71,16 @@ class ConfigureTests(unittest.TestCase):
         self.assertIn("/opt/project-tools/bin", settings_file.read_text())
         self.assertIn("/mnt/d/Projects", settings_file.read_text())
 
+    def test_updates_timeout_of_matching_legacy_mcp_entry(self):
+        configure.apply_plan(self.base, self.plan())
+        current = json.loads(self.mcp.read_text())
+        current["mcpServers"]["codex-worker"]["timeoutSeconds"] = 90
+        self.mcp.write_text(json.dumps(current))
+        configure.apply_plan(self.base, self.plan())
+        current = json.loads(self.mcp.read_text())
+        self.assertEqual(current["mcpServers"]["codex-worker"]["timeoutSeconds"], 360)
+        self.assertEqual(current["mcpServers"]["unrelated"], {"command":"keep-me"})
+
     def test_invalid_existing_json_is_rejected_before_writes(self):
         self.mcp.write_text("invalid JSON")
         with self.assertRaises(ValueError):

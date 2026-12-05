@@ -121,7 +121,7 @@ def build_plan(base, user_home, windows_home, distribution, username,
         settings.setdefault(key,value)
     # target -> (UTF-8 bytes, Unix mode)
     plan = {settings_path: (as_json(settings).encode(), 0o600)}
-    for name in ("app_rpc.py", "job_store.py", "worker.py", "bridge.py", "launch_cli.py"):
+    for name in ("app_rpc.py", "job_store.py", "worker.py", "bridge.py", "launch_cli.py", "conversation.py"):
         plan[base / "app" / name] = ((source / name).read_bytes(), 0o600)
     python = shlex.quote(str(base / "venv/bin/python"))
     app = base / "app"
@@ -152,11 +152,11 @@ enabled = false
         plan[config_path] = (config.encode(), 0o600)
     plan[base / "codex-home/AGENTS.md"] = ((source / "worker-AGENTS.md").read_bytes(), 0o600)
     configs = [(linux_path(wsl_config_dir) if wsl_config_dir else user_home / ".gemini/config", {
-        "command": str(base / "bin/start-mcp.sh"), "args": [], "timeoutSeconds": 90})]
+        "command": str(base / "bin/start-mcp.sh"), "args": [], "timeoutSeconds": 360})]
     if windows_home:
         configs.append((windows_home / ".gemini/config", {
             "command": "wsl.exe", "args": ["-d", distribution, "-u", username, "--",
-                str(base / "bin/start-mcp.sh")], "timeoutSeconds": 90}))
+                str(base / "bin/start-mcp.sh")], "timeoutSeconds": 360}))
     for root, server in configs:
         path = root / "mcp_config.json"
         content = read_json(path)
@@ -164,7 +164,8 @@ enabled = false
         if not isinstance(servers, dict):
             raise ValueError("mcpServers must be an object: " + str(path))
         existing = servers.get("codex-worker")
-        if existing and existing != server and not replace_existing:
+        legacy_server = {**server, "timeoutSeconds": 90}
+        if existing and existing not in (server, legacy_server) and not replace_existing:
             raise ValueError("An existing codex-worker entry differs in " + str(path) +
                              ". Inspect it first; use --replace-existing to back up and replace it.")
         servers["codex-worker"] = server

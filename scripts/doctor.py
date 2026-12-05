@@ -16,18 +16,18 @@ async def check(base):
     async with Client(params) as client:
         listing = await client.list_tools()
         names = {tool.name for tool in listing.tools}
-        expected = {"codex_health", "codex_submit", "codex_status", "codex_result",
-                    "codex_continue", "codex_cancel", "codex_list_jobs",
-                    "codex_reply", "codex_send", "codex_models", "codex_quota"}
-        if not expected.issubset(names):
-            raise RuntimeError("Missing MCP tools: " + str(expected - names))
-        result = await client.call_tool("codex_health", {})
-        if result.is_error:
-            raise RuntimeError(str(result.content))
-        health = result.structured_content
-        print(json.dumps({"mcp_connected": True, "tool_count": len(names), **health},
-                         ensure_ascii=False, indent=2))
-        return 0 if health["authenticated"] else 1
+        if names != {"codex_submit", "codex_chat"}:
+            raise RuntimeError("Unexpected Antigravity tools: " + str(sorted(names)))
+    process = await asyncio.create_subprocess_exec(
+        str(base / "venv/bin/python"), str(base / "app/bridge.py"), "health",
+        stdout=asyncio.subprocess.PIPE)
+    output, _ = await process.communicate()
+    if process.returncode:
+        raise RuntimeError("Local Codex health check failed.")
+    health = json.loads(output)
+    print(json.dumps({"mcp_connected": True, "tools": sorted(names), **health},
+                     ensure_ascii=False, indent=2))
+    return 0 if health["authenticated"] else 1
 
 
 if __name__ == "__main__":

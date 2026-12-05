@@ -269,7 +269,8 @@ actual checks and results, unresolved issues. Never hide failed/unrun checks.
                 last_text = str(item.get('text',''))[:1000000]
                 if item.get('phase')=='final_answer':
                     final_text = last_text
-                bridge.emit(job_id,'message',last_text)
+                else:
+                    bridge.emit(job_id,'commentary',last_text)
             elif kind=='commandExecution':
                 bridge.emit(job_id,'command','Command finished (exit '+str(item.get('exitCode'))+'): '+clip(item.get('command'),240))
             elif kind=='fileChange':
